@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import struct
+import tempfile
 import unittest
 from unittest import mock
 
@@ -285,47 +286,53 @@ class TestEdges(unittest.TestCase):
             stdout = "ok"
             stderr = ""
 
-        ran = run_renode_script(script, renode_bin="/bin/true", runner=lambda *a, **k: Done())
-        # /bin/true exists, so this takes the runner path rather than UNAVAILABLE.
-        self.assertEqual(ran["status"], "EXITED")
+        # A real file so Windows and macOS take the runner path. /bin/true is not portable.
+        handle = tempfile.NamedTemporaryFile(delete=False)
+        fake_bin = handle.name
+        handle.close()
+        try:
+            ran = run_renode_script(script, renode_bin=fake_bin, runner=lambda *a, **k: Done())
+            self.assertEqual(ran["status"], "EXITED")
 
-        def timeout(*args: object, **kwargs: object) -> None:
-            import subprocess
+            def timeout(*args: object, **kwargs: object) -> None:
+                import subprocess
 
-            raise subprocess.TimeoutExpired(cmd="renode", timeout=1)
+                raise subprocess.TimeoutExpired(cmd="renode", timeout=1)
 
-        self.assertEqual(
-            run_renode_script(script, renode_bin="/bin/true", runner=timeout)["status"],
-            "TIMEOUT",
-        )
-        with self.assertRaises(HdaError):
-            run_renode_script("not a script", renode_bin="/bin/true")
+            self.assertEqual(
+                run_renode_script(script, renode_bin=fake_bin, runner=timeout)["status"],
+                "TIMEOUT",
+            )
+            with self.assertRaises(HdaError):
+                run_renode_script("not a script", renode_bin=fake_bin)
 
-        class QemuDone:
-            returncode = 1
-            stdout = ""
-            stderr = "machine failed"
+            class QemuDone:
+                returncode = 1
+                stdout = ""
+                stderr = "machine failed"
 
-        failed = qemu_run(
-            "firmware.elf", "microbit", qemu_bin="/bin/true", runner=lambda *a, **k: QemuDone()
-        )
-        self.assertEqual(failed["status"], "FAILED")
-        self.assertEqual(
-            qemu_run("firmware.elf", "microbit", qemu_bin="/bin/true", runner=timeout)["status"],
-            "TIMEOUT",
-        )
+            failed = qemu_run(
+                "firmware.elf", "microbit", qemu_bin=fake_bin, runner=lambda *a, **k: QemuDone()
+            )
+            self.assertEqual(failed["status"], "FAILED")
+            self.assertEqual(
+                qemu_run("firmware.elf", "microbit", qemu_bin=fake_bin, runner=timeout)["status"],
+                "TIMEOUT",
+            )
 
-        def oserror(*args: object, **kwargs: object) -> None:
-            raise OSError("boom")
+            def oserror(*args: object, **kwargs: object) -> None:
+                raise OSError("boom")
 
-        self.assertEqual(
-            run_renode_script(script, renode_bin="/bin/true", runner=oserror)["status"],
-            "ERROR",
-        )
-        self.assertEqual(
-            qemu_run("firmware.elf", "microbit", qemu_bin="/bin/true", runner=oserror)["status"],
-            "ERROR",
-        )
+            self.assertEqual(
+                run_renode_script(script, renode_bin=fake_bin, runner=oserror)["status"],
+                "ERROR",
+            )
+            self.assertEqual(
+                qemu_run("firmware.elf", "microbit", qemu_bin=fake_bin, runner=oserror)["status"],
+                "ERROR",
+            )
+        finally:
+            os.remove(fake_bin)
         with self.assertRaises(HdaError):
             qemu_run("  ", "microbit")
         self.assertEqual(
