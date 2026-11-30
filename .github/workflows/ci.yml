@@ -7,6 +7,37 @@ on:
     branches: [ main ]
 
 jobs:
+  lint:
+    name: Ruff, mypy, package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Mypy
+        run: mypy hda
+
+      - name: Build sdist and wheel
+        run: |
+          python -m build
+          twine check dist/*
+
   test:
     name: Test on Python ${{ matrix.python-version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -14,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ['3.10', '3.11', '3.12', '3.13']
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - name: Checkout Code
@@ -24,14 +55,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
+          cache: pip
 
-      - name: Install Dependencies
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install .
-          python -m pip install pytest
+          python -m pip install -e ".[dev]"
 
-      - name: Run Silicon Diagnostic Unit Tests
+      - name: Unit tests with coverage
         run: |
-          python -m pytest tests -v
+          coverage run -m pytest tests -v
+          coverage report --fail-under=90

@@ -1,35 +1,155 @@
-"""Renode & QEMU Virtual Silicon Simulation Engine.
+"""Renode script generation and an optional headless run.
 
-Enables automated testing and debugging of ARM Cortex-M / RISC-V firmware
-without requiring physical target development boards.
+``.repl`` paths are files that exist in upstream Renode (renode/renode). An
+unknown board is an error. Renode ships no ESP32 platform, so an ESP32 request
+is an error rather than a made-up path. When the ``renode`` executable is
+absent, the run tool returns ``UNAVAILABLE`` and still includes the script.
 """
 
 from __future__ import annotations
+
 import os
-import struct
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Any
+from typing import Any
+
+from hda.errors import HdaError
+from hda.log import get_logger
+from hda.simulation.vectors import inspect_arm_vector_table
+
+log = get_logger(__name__)
 
 
-@dataclass
+@dataclass(frozen=True)
 class RenodeProfile:
     board_name: str
     mcu_model: str
     cpu_arch: str
+    repl: str
     default_rom_start: int
     default_ram_start: int
+    uart: str | None = None
 
 
-PROFILES = {
-    "stm32f103": RenodeProfile("STM32F103 (BluePill)", "STM32F103C8", "cortex-m3", 0x08000000, 0x20000000),
-    "stm32f4": RenodeProfile("STM32F4 Discovery", "STM32F407VG", "cortex-m4", 0x08000000, 0x20000000),
-    "esp32_c3": RenodeProfile("ESP32-C3", "ESP32-C3", "riscv32", 0x42000000, 0x3FC80000),
+# Paths checked against https://github.com/renode/renode platforms/ on 2026-11-30.
+PROFILES: dict[str, RenodeProfile] = {
+    "stm32f103": RenodeProfile(
+        "STM32F103",
+        "STM32F103",
+        "cortex-m3",
+        "platforms/cpus/stm32f103.repl",
+        0x08000000,
+        0x20000000,
+        uart="usart1",
+    ),
+    "stm32f4": RenodeProfile(
+        "STM32F4 Discovery",
+        "STM32F407",
+        "cortex-m4",
+        "platforms/boards/stm32f4_discovery.repl",
+        0x08000000,
+        0x20000000,
+    ),
+    "stm32f4_discovery": RenodeProfile(
+        "STM32F4 Discovery",
+        "STM32F407",
+        "cortex-m4",
+        "platforms/boards/stm32f4_discovery.repl",
+        0x08000000,
+        0x20000000,
+    ),
+    "stm32f429": RenodeProfile(
+        "STM32F429",
+        "STM32F429",
+        "cortex-m4",
+        "platforms/cpus/stm32f429.repl",
+        0x08000000,
+        0x20000000,
+    ),
+    "stm32f746": RenodeProfile(
+        "STM32F746",
+        "STM32F746",
+        "cortex-m7",
+        "platforms/cpus/stm32f746.repl",
+        0x08000000,
+        0x20000000,
+    ),
+    "stm32h743": RenodeProfile(
+        "STM32H743",
+        "STM32H743",
+        "cortex-m7",
+        "platforms/cpus/stm32h743.repl",
+        0x08000000,
+        0x24000000,
+    ),
+    "stm32l072": RenodeProfile(
+        "STM32L072",
+        "STM32L072",
+        "cortex-m0+",
+        "platforms/cpus/stm32l072.repl",
+        0x08000000,
+        0x20000000,
+    ),
+    "nrf52840": RenodeProfile(
+        "nRF52840",
+        "nRF52840",
+        "cortex-m4",
+        "platforms/cpus/nrf52840.repl",
+        0x00000000,
+        0x20000000,
+    ),
+    "sifive_fe310": RenodeProfile(
+        "SiFive FE310",
+        "FE310",
+        "riscv32",
+        "platforms/cpus/sifive-fe310.repl",
+        0x20000000,
+        0x80000000,
+    ),
+}
+
+_ALIASES = {
+    "stm32f1": "stm32f103",
+    "stm32f7": "stm32f746",
+    "stm32h7": "stm32h743",
+    "fe310": "sifive_fe310",
 }
 
 
+def known_boards() -> list[str]:
+    return sorted(PROFILES)
+
+
+def resolve_board(board: str) -> RenodeProfile:
+    key = board.strip().lower().replace("-", "_").replace(" ", "")
+    key = _ALIASES.get(key, key)
+    if key not in PROFILES:
+        raise HdaError(
+            "UNKNOWN_BOARD",
+            (
+                f"No Renode platform is registered for {board!r}. "
+                "Upstream Renode has no ESP32 .repl; HDA will not invent one. "
+                f"Known boards: {', '.join(known_boards())}."
+            ),
+            field="board",
+            details={"known_boards": known_boards()},
+        )
+    return PROFILES[key]
+
+
+def _runfor(timeout_sec: float) -> str:
+    if timeout_sec <= 0:
+        raise HdaError("INVALID_INPUT", "timeout_sec must be positive.", field="timeout_sec")
+    total = int(round(timeout_sec))
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 class VirtualSiliconRunner:
-    """Orchestrates headless simulation of bare-metal binaries."""
+    """Builds Renode monitor scripts and inspects Cortex-M vector tables."""
 
     @classmethod
     def generate_renode_script(
@@ -38,51 +158,124 @@ class VirtualSiliconRunner:
         board: str = "stm32f103",
         timeout_sec: float = 5.0,
     ) -> str:
-        """Generate automated Renode (.resc) test script."""
-        profile = PROFILES.get(board.lower(), PROFILES["stm32f103"])
+        """Return a ``.resc`` script. Unknown boards raise :class:`HdaError`."""
+        profile = resolve_board(board)
+        if not isinstance(elf_path, str) or not elf_path.strip():
+            raise HdaError("INVALID_PATH", "elf_path is empty.", field="elf_path")
         norm_path = os.path.abspath(elf_path).replace("\\", "/")
-
-        resc = f"""# Autonomous Renode Simulation Script generated by HDA
-using sysbus
-mach create "{board}"
-machine LoadPlatformDescription @platforms/cpus/{profile.mcu_model.lower()}.repl
-
-showAnalyzer sysbus.usart1
-sysbus LoadELF @{norm_path}
-
-# Setup automated monitor hooks
-emulation SetGlobalSerialExecution true
-cpu StartVector 0x{profile.default_rom_start:08X}
-
-# Execution run
-start
-"""
-        return resc
+        duration = _runfor(timeout_sec)
+        uart = ""
+        if profile.uart:
+            uart = (
+                f"\n# {profile.uart} is the name used in {profile.repl}.\n"
+                f"showAnalyzer sysbus.{profile.uart}\n"
+            )
+        missing = ""
+        if not os.path.isfile(elf_path):
+            missing = f"# Note: {norm_path} did not exist when this script was generated.\n"
+        return (
+            "# Generated by Hardware Debug Anything.\n"
+            f"# Board: {profile.board_name} ({profile.cpu_arch})\n"
+            f"# Platform: {profile.repl}\n"
+            f"# ROM window 0x{profile.default_rom_start:08X}, RAM window 0x{profile.default_ram_start:08X}.\n"
+            f"{missing}"
+            "using sysbus\n"
+            f'mach create "{board}"\n'
+            f"machine LoadPlatformDescription @{profile.repl}\n"
+            "\n"
+            f"sysbus LoadELF @{norm_path}\n"
+            f"{uart}\n"
+            f"emulation RunFor {duration}\n"
+            "quit\n"
+        )
 
     @classmethod
-    def inspect_arm_vector_table(cls, bin_or_elf_bytes: bytes) -> Dict[str, Any]:
-        """Inspect initial SP and Reset Vector from raw ARM Cortex-M binary."""
-        if len(bin_or_elf_bytes) < 16:
-            return {"status": "ERROR", "integrity": "FAIL", "reason": "Binary too small for vector table."}
-
-        # Vector table format (ARMv7-M):
-        # 0x00: Initial Stack Pointer (MSP)
-        # 0x04: Reset Handler
-        # 0x08: NMI Handler
-        # 0x0C: HardFault Handler
-        msp, reset_h, nmi_h, hardfault_h = struct.unpack("<4I", bin_or_elf_bytes[:16])
-
-        # Thumb mode requires bit 0 of handler address to be set
-        is_thumb = bool(reset_h & 1)
-        valid_ram = (msp & 0xFF000000) == 0x20000000 or (msp & 0xFF000000) == 0x10000000
-        valid_flash = (reset_h & 0xFF000000) == 0x08000000 or (reset_h & 0xFF000000) == 0x00000000
-
+    def generate_renode_script_report(
+        cls,
+        elf_path: str,
+        board: str = "stm32f103",
+        timeout_sec: float = 5.0,
+    ) -> dict[str, Any]:
+        profile = resolve_board(board)
+        script = cls.generate_renode_script(elf_path, board=board, timeout_sec=timeout_sec)
         return {
-            "initial_stack_pointer": f"0x{msp:08X}",
-            "reset_handler": f"0x{reset_h:08X}",
-            "hardfault_handler": f"0x{hardfault_h:08X}",
-            "thumb_mode_set": is_thumb,
-            "valid_ram_stack": valid_ram,
-            "valid_flash_reset": valid_flash,
-            "integrity": "PASS" if (is_thumb and valid_flash) else "SUSPECT",
+            "status": "OK",
+            "board": board,
+            "repl": profile.repl,
+            "cpu_arch": profile.cpu_arch,
+            "script": script,
+            "elf_exists": os.path.isfile(elf_path),
         }
+
+    @classmethod
+    def inspect_arm_vector_table(
+        cls, bin_or_elf_bytes: bytes, family: str | None = None
+    ) -> dict[str, Any]:
+        return inspect_arm_vector_table(bin_or_elf_bytes, family=family)
+
+
+def build_renode_argv(renode: str, script_path: str) -> list[str]:
+    return [renode, "--disable-xwt", "--console", script_path]
+
+
+def run_renode_script(
+    script: str,
+    *,
+    timeout_sec: float = 15.0,
+    renode_bin: str | None = None,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """Run a script if ``renode`` is installed. A missing binary is ``UNAVAILABLE``."""
+    if not isinstance(script, str) or "LoadPlatformDescription" not in script:
+        raise HdaError(
+            "INVALID_INPUT", "script does not look like a Renode monitor script.", field="script"
+        )
+    exe = renode_bin if renode_bin else shutil.which("renode")
+    if renode_bin and not (os.path.isfile(renode_bin) or shutil.which(renode_bin)):
+        exe = None
+    if not exe:
+        log.warning("renode not installed")
+        return {
+            "status": "UNAVAILABLE",
+            "tool": "renode",
+            "message": "renode is not on PATH. The script was not executed. No emulation result was invented.",
+            "script": script,
+        }
+    run = runner or subprocess.run
+    with tempfile.TemporaryDirectory(prefix="hda-renode-") as directory:
+        path = os.path.join(directory, "hda.resc")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(script)
+        argv = build_renode_argv(exe, path)
+        try:
+            completed = run(
+                argv,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "TIMEOUT",
+                "message": f"renode did not exit within {timeout_sec} seconds.",
+                "argv": argv,
+                "script": script,
+            }
+        except OSError as exc:
+            return {
+                "status": "ERROR",
+                "error": {"code": "RENODE_FAILED", "message": str(exc)},
+                "script": script,
+            }
+    code = getattr(completed, "returncode", 1)
+    # Exit 0 means the process ended. It does not mean the firmware passed a test.
+    status = "EXITED" if code == 0 else "FAILED"
+    return {
+        "status": status,
+        "returncode": code,
+        "stdout": getattr(completed, "stdout", "") or "",
+        "stderr": getattr(completed, "stderr", "") or "",
+        "argv": argv,
+        "script": script,
+    }
