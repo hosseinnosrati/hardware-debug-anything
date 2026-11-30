@@ -48,8 +48,8 @@
     <rect x="12" y="44" width="156" height="58" rx="6" fill="#0f172a" stroke="#78350f"/>
     <text x="18" y="60" fill="#fde68a" font-family="monospace" font-size="9.5">BFSR[1]: PRECISERR</text>
     <text x="18" y="74" fill="#fde68a" font-family="monospace" font-size="9.5">BFSR[7]: BFARVALID</text>
-    <text x="18" y="88" fill="#4ade80" font-family="monospace" font-size="9.5">Strict 0.001s Decode</text>
-    <text x="14" y="122" fill="#fbbf24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Zero AI Hallucination</text>
+    <text x="18" y="88" fill="#4ade80" font-family="monospace" font-size="9.5">CFSR, HFSR, BFAR</text>
+    <text x="14" y="122" fill="#fbbf24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Region-specific advice</text>
   </g>
 
   <!-- Arrow 2 -->
@@ -63,8 +63,8 @@
     <text x="14" y="28" fill="#d8b4fe" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-weight="700" font-size="13">3. Root-Cause Triage</text>
     <rect x="12" y="44" width="156" height="58" rx="6" fill="#0f172a" stroke="#581c87"/>
     <text x="18" y="60" fill="#e9d5ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-weight="700" font-size="9.5">Precise Bus Error</text>
-    <text x="18" y="74" fill="#c084fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="9">Target: DMA Buffer Race</text>
-    <text x="18" y="88" fill="#c084fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="9">Unaligned 32-bit Access</text>
+    <text x="18" y="74" fill="#c084fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="9">BFAR is in SRAM</text>
+    <text x="18" y="88" fill="#c084fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="9">Not a clock-gate fault</text>
     <text x="14" y="122" fill="#c084fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Plain-English Diagnostic</text>
   </g>
 

@@ -9,7 +9,6 @@ import asyncio
 import struct
 
 import pytest
-
 from hda.server import (
     decode_arm_hardfault,
     decode_esp32_panic_log,
@@ -77,8 +76,10 @@ def test_decode_arm_hardfault_precise_busfault():
     assert first["severity"] == "FATAL"
     assert first["fault_address"] == "0x20001004"
     assert first["pc_address"] == "0x08001234"
-    assert "peripheral" in first["cause_summary"]
-    assert "0x20001004" in first["suggested_fix"]
+    assert first["fault_region"]["region"] == "sram"
+    assert "SRAM" in first["cause_summary"]
+    assert "0x20001004" in first["cause_summary"]
+    assert "clock" not in first["suggested_fix"].lower()
 
 
 def test_decode_arm_hardfault_usage_faults_and_bad_hex():
@@ -90,22 +91,23 @@ def test_decode_arm_hardfault_usage_faults_and_bad_hex():
     unaligned = decode_arm_hardfault(cfsr_hex="0x01000000")
     assert unaligned["fault_type"] == "UsageFault (UNALIGNED)"
 
-    with pytest.raises(ValueError):
-        decode_arm_hardfault(cfsr_hex="not-hex")
+    bad = decode_arm_hardfault(cfsr_hex="not-hex")
+    assert bad["status"] == "ERROR"
+    assert bad["error"]["code"] == "INVALID_HEX"
 
 
 def test_decode_esp32_panic_log_load_prohibited():
     result = decode_esp32_panic_log(ESP32_PANIC_LOG)
     again = decode_esp32_panic_log(ESP32_PANIC_LOG)
     assert result == again
-    assert result["target"] == "ESP32 / ESP-IDF"
+    assert result["target"] == "ESP32 (Xtensa)"
     assert result["panic_reason"] == "LoadProhibited"
     assert result["core_id"] == 0
     assert result["backtrace_frames"] == [
         {"pc": "0x40081234", "sp": "0x3ffb0000"},
         {"pc": "0x40085678", "sp": "0x3ffb0020"},
     ]
-    assert "NULL pointer" in result["root_cause"]
+    assert "prohibited" in result["root_cause"].lower()
 
 
 def test_decode_esp32_panic_log_without_backtrace():
@@ -113,7 +115,7 @@ def test_decode_esp32_panic_log_without_backtrace():
     assert result["panic_reason"] == "StoreProhibited"
     assert result["core_id"] == 1
     assert result["backtrace_frames"] == []
-    assert "read-only" in result["root_cause"]
+    assert "wrote" in result["root_cause"]
 
 
 def test_diagnose_i2c_bus_failure_nack_and_ack():
@@ -122,11 +124,14 @@ def test_diagnose_i2c_bus_failure_nack_and_ack():
     assert nack["status"] == "FAIL"
     assert nack["fault_type"] == "I2C Address NACK"
     assert nack["target_address"] == "0x68"
-    assert nack["recommended_pullup"] == "2.2 kΩ"
+    pull = nack["pullup"]
+    assert pull["mode"] == "fast"
+    assert pull["rp_min_ohm"] <= pull["recommended_ohm"] <= pull["rp_max_ohm"]
     assert any("7-bit" in step for step in nack["diagnostic_steps"])
 
     slow = diagnose_i2c_bus_failure("0x3C", acknowledged=False, clock_khz=100.0)
-    assert slow["recommended_pullup"] == "4.7 kΩ"
+    assert slow["pullup"]["mode"] == "standard"
+    assert slow["recommended_pullup"] != nack["recommended_pullup"]
 
     ack = diagnose_i2c_bus_failure("0x68", acknowledged=True)
     assert ack["status"] == "PASS"
@@ -140,8 +145,9 @@ def test_estimate_uart_baud_rate_matches_standard_rates():
     assert detected["detected_baud"] == 115200
     assert detected["timing_error_percent"] == pytest.approx(0.0, abs=1.0)
 
-    slow = estimate_uart_baud_rate([104.0])
-    assert slow["detected_baud"] == 9600
+    one_pulse = estimate_uart_baud_rate([104.0])
+    assert one_pulse["status"] == "FAIL"
+    assert one_pulse["detected_baud"] is None
 
     empty = estimate_uart_baud_rate([])
     assert empty["status"] == "FAIL"
@@ -166,18 +172,23 @@ def test_verify_arm_vector_table_rejects_short_image():
     assert result["integrity"] == "FAIL"
 
 
-def test_registered_tools_are_the_five_handlers():
+OPEN_WORLD_TOOLS = {
+    "capture_gdb_fault_state",
+    "run_renode_headless",
+    "run_qemu_headless",
+}
+
+
+def test_registered_tools_include_the_five_handlers():
     tools = asyncio.run(mcp.list_tools())
     names = {tool.name for tool in tools}
-    assert names == set(TOOL_NAMES)
-    for name in TOOL_NAMES:
-        assert name in names
+    assert set(TOOL_NAMES) <= names
 
 
 def test_listed_tools_expose_annotation_hints():
     tools = asyncio.run(mcp.list_tools())
     by_name = {tool.name: tool for tool in tools}
-    assert set(by_name) == set(TOOL_NAMES)
+    assert set(TOOL_NAMES) <= set(by_name)
 
     for name in TOOL_NAMES:
         tool = by_name[name]
@@ -196,6 +207,19 @@ def test_listed_tools_expose_annotation_hints():
         assert tool.annotations.destructive_hint is False
         assert tool.annotations.idempotent_hint is True
         assert tool.annotations.open_world_hint is False
+
+    for name, tool in by_name.items():
+        annotations = tool.to_mcp_tool().model_dump(by_alias=True)["annotations"]
+        for hint in EXPECTED_HINTS:
+            assert isinstance(annotations[hint], bool)
+        assert annotations["destructiveHint"] is False
+        assert annotations["idempotentHint"] is True
+        if name in OPEN_WORLD_TOOLS:
+            assert annotations["readOnlyHint"] is False
+            assert annotations["openWorldHint"] is True
+        else:
+            assert annotations["readOnlyHint"] is True
+            assert annotations["openWorldHint"] is False
 
 
 @pytest.mark.parametrize(

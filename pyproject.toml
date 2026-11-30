@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hardware-debug-anything"
-version = "0.1.0"
-description = "Autonomous MCP Server for Embedded Hardware Debugging, Renode Simulation, Silicon Fault Analysis & Protocol Decoding"
+dynamic = ["version"]
+description = "MCP server for Cortex-M fault decoding, ESP-IDF panic logs, CMSIS-SVD register decode, I2C/SPI/UART checks, and Renode/QEMU scripts"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
@@ -21,9 +21,14 @@ keywords = [
     "esp32",
     "hardfault",
     "renode",
+    "qemu",
     "i2c",
+    "spi",
+    "uart",
+    "cmsis-svd",
+    "gdb",
     "claude-code",
-    "cursor"
+    "cursor",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -31,16 +36,29 @@ classifiers = [
     "Topic :: Software Development :: Embedded Systems",
     "Topic :: System :: Hardware",
     "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
 ]
 dependencies = [
     "fastmcp>=4.0.0",
     "mcp>=1.0.0",
+    "pydantic>=2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "build>=1.0",
+    "coverage>=7.0",
+    "mypy>=1.8",
+    "pre-commit>=3.0",
     "pytest>=8.0",
+    "ruff>=0.8",
+    "twine>=5.0",
 ]
 
 [project.urls]
@@ -50,8 +68,49 @@ Repository = "https://github.com/hosseinnosrati/hardware-debug-anything.git"
 [project.scripts]
 hda = "hda.server:main"
 hda-mcp = "hda.server:main"
+hardware-debug-anything = "hda.server:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "hda.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["hda*"]
 
+[tool.setuptools.package-data]
+hda = ["py.typed"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["hda", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# Diagnostic sentences are kept intact. The formatter wraps code.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["hda"]
+disallow_untyped_defs = true
+warn_return_any = true
+no_implicit_optional = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["hda"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 90
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]
