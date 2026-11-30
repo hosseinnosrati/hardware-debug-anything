@@ -38,6 +38,11 @@ dependencies = [
     "mcp>=1.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.urls]
 Homepage = "https://github.com/hosseinnosrati/hardware-debug-anything"
 Repository = "https://github.com/hosseinnosrati/hardware-debug-anything.git"
