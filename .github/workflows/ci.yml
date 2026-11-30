@@ -29,8 +29,9 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install .
+          python -m pip install .
+          python -m pip install pytest
 
       - name: Run Silicon Diagnostic Unit Tests
         run: |
-          python -m unittest discover tests -v
+          python -m pytest tests -v

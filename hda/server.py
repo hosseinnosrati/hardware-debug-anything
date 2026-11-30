@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 from typing import Dict, Any, List, Optional
 from fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from hda.debugger.gdb import ArmFaultDecoder
 from hda.analyzer.protocol import ProtocolAnalyzer
@@ -18,8 +19,25 @@ from hda.simulation.renode import VirtualSiliconRunner
 
 mcp = FastMCP("Hardware-Debug-Anything")
 
+# Every handler below only interprets caller-supplied dumps and measurements.
+# None of them write firmware, open a debugger, touch a bus, or reach the network,
+# and a second call with the same arguments changes nothing.
+_ANALYSIS_HINTS = dict(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
 
-@mcp.tool()
+
+def _analysis_annotations(title: str) -> ToolAnnotations:
+    return ToolAnnotations(title=title, **_ANALYSIS_HINTS)
+
+
+@mcp.tool(
+    title="Decode ARM HardFault",
+    annotations=_analysis_annotations("Decode ARM HardFault"),
+)
 def decode_arm_hardfault(
     cfsr_hex: str,
     hfsr_hex: Optional[str] = None,
@@ -51,7 +69,10 @@ def decode_arm_hardfault(
     return diag.to_dict()
 
 
-@mcp.tool()
+@mcp.tool(
+    title="Decode ESP32 Panic Log",
+    annotations=_analysis_annotations("Decode ESP32 Panic Log"),
+)
 def decode_esp32_panic_log(
     serial_log: str
 ) -> Dict[str, Any]:
@@ -66,7 +87,10 @@ def decode_esp32_panic_log(
     return ProtocolAnalyzer.decode_esp32_panic(serial_log)
 
 
-@mcp.tool()
+@mcp.tool(
+    title="Diagnose I2C Bus Failure",
+    annotations=_analysis_annotations("Diagnose I2C Bus Failure"),
+)
 def diagnose_i2c_bus_failure(
     address_hex: str,
     acknowledged: bool,
@@ -89,7 +113,10 @@ def diagnose_i2c_bus_failure(
     )
 
 
-@mcp.tool()
+@mcp.tool(
+    title="Estimate UART Baud Rate",
+    annotations=_analysis_annotations("Estimate UART Baud Rate"),
+)
 def estimate_uart_baud_rate(
     pulse_widths_us: List[float]
 ) -> Dict[str, Any]:
@@ -104,7 +131,10 @@ def estimate_uart_baud_rate(
     return ProtocolAnalyzer.estimate_uart_baud(pulse_widths_us)
 
 
-@mcp.tool()
+@mcp.tool(
+    title="Verify ARM Vector Table",
+    annotations=_analysis_annotations("Verify ARM Vector Table"),
+)
 def verify_arm_vector_table(
     vector_hex_bytes: str
 ) -> Dict[str, Any]:
