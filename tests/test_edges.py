@@ -287,9 +287,8 @@ class TestEdges(unittest.TestCase):
             stderr = ""
 
         # A real file so Windows and macOS take the runner path. /bin/true is not portable.
-        handle = tempfile.NamedTemporaryFile(delete=False)
-        fake_bin = handle.name
-        handle.close()
+        with tempfile.NamedTemporaryFile(delete=False) as handle:
+            fake_bin = handle.name
         try:
             ran = run_renode_script(script, renode_bin=fake_bin, runner=lambda *a, **k: Done())
             self.assertEqual(ran["status"], "EXITED")
